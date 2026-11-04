@@ -224,7 +224,7 @@ def calculateGeneMCS(cobraModel, **kwargs):
     gDictKeys = list(gDict.keys())
 
     # targetKOs: return only the gMCS that contain at least one target gene. The standard
-    # gene problem gets one extra row (at least one target single-gene row selected), and
+    # gene problem gets one extra row (at least one target gene's smallest row selected), and
     # the candidates are filtered for minimality with FBA after the enumeration: with the
     # target row, smaller cuts without a target are never enumerated, so a candidate can
     # be a superset of one. (The former targeted formulation sliced G but not gDict or the
@@ -237,7 +237,7 @@ def calculateGeneMCS(cobraModel, **kwargs):
         unknown = [gene for gene in targetKOs if gene not in modelGenes]
         if unknown:
             raise ValueError(f"Genes in targetKOs are not in the model: {unknown}")
-        targetGenes = [gene for gene in targetKOs if frozenset([gene]) in gDict]
+        targetGenes = [gene for gene in targetKOs if any(gene in key for key in gDict)]
         blockNothing = [gene for gene in targetKOs if gene not in targetGenes]
         if blockNothing:
             logging.warning(f"targetKOs genes that block no reaction cannot be part of any gMCS: {blockNothing}")
@@ -261,7 +261,10 @@ def calculateGeneMCS(cobraModel, **kwargs):
         logPath=path
     )
     if targetGenes:
-        targetRows = {frozenset([gene]) for gene in targetGenes}
+        # a target gene is selected exactly when its smallest row (the intersection of the
+        # rows with it, a row as they are closed under intersection) is
+        targetRows = {frozenset.intersection(*[key for key in gDict if gene in key])
+                      for gene in targetGenes}
         targetVariables = [
             index for index, data in problem.getVariables().items()
             if "zp_" in data["name"] and data["relatedTo"] in targetRows
@@ -622,16 +625,24 @@ def simplifyGMatrix(gMatrixDict: defaultdict, __addToDict) -> defaultdict:
                                     __addToDict(simpG, intersection, [])
                                     simpG[intersection] = []
 
-    # Give every gene its own (possibly empty) single-gene row. Then every multi-gene row
-    # is fully covered by its single-gene subset rows, so relatedRows gives it weight 0
-    # and the objective counts each gene exactly once (pairwise intersections alone
-    # double-counted shared genes). It also lets the no-good cuts act on genes rather than
-    # rows, which is what excludes every gene superset of a found gMCS.
-    for intervention in multipleGeneInterventions:
-        for gene in intervention:
-            singleGene = frozenset([gene])
-            if singleGene not in simpG:
-                simpG[singleGene] = []
+    # Repeat the intersections until none is new: the rows are then closed under
+    # intersection. One round left a gene shared by three or more rows without a row
+    # that is the intersection of them all, and relatedRows' weights counted it more
+    # than once (KD-11). Closed, every gene has a smallest row (the intersection of the
+    # rows with it), the weights count each gene of a selection exactly once, and the
+    # no-good cuts on the genes' smallest rows exclude every gene superset of a found
+    # gMCS (_smallestRows in MinimalCutSetClass).
+    newInterventions = [key for key in simpG if len(key) > 1 and key not in gMatrixDict]
+    while newInterventions:
+        multipleInterventions = [key for key in simpG if len(key) > 1]
+        found = []
+        for interventionA in newInterventions:
+            for interventionB in multipleInterventions:
+                intersection = interventionA.intersection(interventionB)
+                if intersection and intersection not in simpG:
+                    simpG[intersection] = []
+                    found.append(intersection)
+        newInterventions = [key for key in found if len(key) > 1]
 
     return simpG
 

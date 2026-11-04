@@ -89,6 +89,57 @@ def chains_model(k, n):
     return build_model(reactions, f"chains{k}x{n}")
 
 
+def triangle_model():
+    """KD-11's model: three isozyme sets share A. gMCS: {A, B, C}, {A, B, D}, {A, C, D}."""
+    return build_model([
+        ("EX", {"X": 1}, 0, 1000, None),
+        ("R1", {"X": -1, "Y": 1}, 0, 1000, "A or B or C"),
+        ("R2", {"Y": -1, "Z": 1}, 0, 1000, "A or B or D"),
+        ("R3", {"Z": -1, "W": 1}, 0, 1000, "A or C or D"),
+        ("BIO", {"W": -1}, 0, 1000, None),
+    ], "triangle")
+
+
+class TestClosedGMatrix:
+    # KD-11: the rows are closed under intersection, so each gene has a smallest row and
+    # the weights count genes exactly; no gene gets a single-gene row of its own otherwise.
+    def test_rows_and_weights(self):
+        gObject = buildGMatrix(triangle_model(), 3, solver="gurobi")
+        weights = {key: gObject["numberNewGenesByKO"][key] for key in gObject["gDict"]}
+        assert weights == {
+            frozenset("ABC"): 0, frozenset("ABD"): 0, frozenset("ACD"): 0,
+            frozenset("AB"): 1, frozenset("AC"): 1, frozenset("AD"): 1, frozenset("A"): 1,
+        }
+
+    def test_weights_count_genes_on_random_rows(self):
+        from gMCSpy.calculateGMCS import relatedRows, simplifyGMatrix
+
+        rng = random.Random(0)
+        for _ in range(300):
+            pool = "ABCDEFG"[:rng.randint(4, 7)]
+            gDict = {frozenset(rng.sample(pool, rng.randint(1, 4))): [0]
+                     for _ in range(rng.randint(2, 6))}
+            simpG = simplifyGMatrix(gDict, mergeIsforms(None))
+            _, weights = relatedRows(simpG, mergeIsforms(None))
+            rows = list(simpG)
+            assert all(a & b in simpG for a in rows for b in rows if a & b)
+            # every selection made of a gene set's rows counts that set's genes once
+            genes = sorted(set().union(*rows))
+            for k in range(1, len(genes) + 1):
+                for subset in itertools.combinations(genes, k):
+                    held = [row for row in rows if row <= set(subset)]
+                    covered = frozenset().union(*held)
+                    assert sum(weights[row] for row in held) == len(covered)
+
+    def test_cut_on_smallest_rows(self):
+        from gMCSpy.MinimalCutSetClass import _smallestRows
+
+        rows = [frozenset("A"), frozenset("AB"), frozenset("AC"), frozenset("ABC")]
+        assert _smallestRows(rows) == [0, 1, 2]  # A, B and C's smallest rows
+        assert _smallestRows([frozenset("ABC")]) == [0]
+        assert _smallestRows([frozenset("AB"), frozenset("AC")]) is None  # A's row is off
+
+
 class TestMaxKOLengthHonoured:
     # KD-1: buildGMatrix overwrote maxKOLength with 3, dropping rows longer than 3 genes.
     def test_gmatrix_keeps_four_gene_row(self):
@@ -170,13 +221,7 @@ class TestAgainstBruteForce:
     @pytest.mark.parametrize("label,kwargs", enumerations)
     def test_gene_count_weights(self, label, kwargs):
         # KD-11: pairwise-only intersections double-counted A, hiding all 3 gMCS at length 3.
-        model = build_model([
-            ("EX", {"X": 1}, 0, 1000, None),
-            ("R1", {"X": -1, "Y": 1}, 0, 1000, "A or B or C"),
-            ("R2", {"Y": -1, "Z": 1}, 0, 1000, "A or B or D"),
-            ("R3", {"Z": -1, "W": 1}, 0, 1000, "A or C or D"),
-            ("BIO", {"W": -1}, 0, 1000, None),
-        ])
+        model = triangle_model()
         assert set(gmcs_list(model, maxKOLength=3, **kwargs)) == brute_force_gmcs(model, 3)
 
     @pytest.mark.parametrize("label,kwargs", enumerations)

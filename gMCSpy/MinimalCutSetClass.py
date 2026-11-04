@@ -67,6 +67,27 @@ Fields:
 - constantC: A float field representing a constant value.
 - cobraModel: A field representing a cobra model.
 """
+def _smallestRows(rows):
+    """Positions in ``rows`` (the selected KO rows) of each gene's smallest selected row,
+    the intersection of the selected rows with that gene, for the no-good cut.
+
+    The rows are closed under intersection (simplifyGMatrix) and a selection holds the
+    rows nested in each of its rows (relationships), so each gene's smallest row is
+    selected whenever the gene is, and a cut on those rows excludes exactly the
+    selections that hold every gene of this one: the gene supersets too. None when an
+    intersection is not selected, which only a point that breaks the nesting can give;
+    the cut then stays on the full selection.
+    """
+    position = {row: i for i, row in enumerate(rows)}
+    smallest = set()
+    for gene in frozenset().union(*rows):
+        meet = frozenset.intersection(*[row for row in rows if gene in row])
+        if meet not in position:
+            return None
+        smallest.add(position[meet])
+    return sorted(smallest)
+
+
 def _extractGurobiSolution(subVector, solutionVariableIndices, solutionVariableNames,
                            allVars, mergeSolutions):
     """Single source of truth for turning one Gurobi integer solution into (a) the gene
@@ -76,9 +97,7 @@ def _extractGurobiSolution(subVector, solutionVariableIndices, solutionVariableN
     cut/merge semantics cannot diverge -- the only difference between the two paths is how
     the returned cut is registered (``addLConstr`` vs ``cbLazy``), never what it is. This
     is a verbatim extraction of the classic Gurobi branch's per-solution logic, including
-    the multi-gene-row reduction: when more KO rows are selected than the merged gene
-    count, the rows overlap, and the cut is reduced to the single-gene rows when they
-    alone explain the merged set.
+    the reduction of the cut to each gene's smallest selected row (:func:`_smallestRows`).
 
     :param subVector: solution values at the solutionVariableIndices positions (zp vars).
     :returns: (solutionIndex, geneSet, cutVars, cutRhs) where geneSet is a
@@ -90,15 +109,11 @@ def _extractGurobiSolution(subVector, solutionVariableIndices, solutionVariableN
     if mergeSolutions:
         geneSolutions = [solutionVariableNames[i] for i in solutionIndex]
         mergedSolutions = frozenset().union(*geneSolutions)
-        solutionLength = len(mergedSolutions)
-        if len(solutionIndex) > solutionLength:
-            auxGeneList = [gene for gene in geneSolutions if len(gene) == 1]
-            newSolutionIndex = [solutionIndex[geneSolutions.index(gene)]
-                                for gene in auxGeneList]
-            if len(auxGeneList) == solutionLength:
-                currentSolution = [allVars[solutionVariableIndices[i]]
-                                   for i in newSolutionIndex]
-            # else: keep the full selection as the cut (possible minimality occurrence)
+        smallest = _smallestRows(geneSolutions)
+        if smallest is not None:
+            currentSolution = [allVars[solutionVariableIndices[solutionIndex[i]]]
+                               for i in smallest]
+        # else: keep the full selection as the cut (possible minimality occurrence)
         geneSet = mergedSolutions
     else:
         geneSet = [solutionVariableNames[i] for i in solutionIndex]
@@ -463,23 +478,13 @@ class MinimalCutSetProblem:
                          # To correctly prevent the same solution from being found again, we add a constraint that the sum of the variables in the solution must be less than the total number of variables of order 1 in the solution
                         if mergeSolutions:
                             geneSolutions = [solutionVariableNames[i] for i in solutionIndex]
-                            mergedSolutions = frozenset().union(*geneSolutions)
-                            solutionLength = len(mergedSolutions)
-                            if len(solutionIndex) <= solutionLength:
-                                pass
+                            smallest = _smallestRows(geneSolutions)
+                            if smallest is not None:
+                                currentSolution = [solutionVariableIndices[solutionIndex[i]] for i in smallest]
                             else:
-                                auxGeneList = []
-                                for gene in geneSolutions:
-                                    if len(gene) == 1:
-                                        auxGeneList.append(gene)
-                                newSolutionIndex = [solutionIndex[geneSolutions.index(gene)] for gene in auxGeneList]
-                                if len(auxGeneList) == solutionLength:
-                                    currentSolution = [solutionVariableIndices[i] for i in newSolutionIndex]
-                                else: 
-                                    print("Possible minimality occurance")
-                                    print("Individual solutions: ", geneSolutions)
-                                    print("Individual genes found: ", auxGeneList)
-                                    print('##################################')
+                                print("Possible minimality occurance")
+                                print("Individual solutions: ", geneSolutions)
+                                print('##################################')
                         
                         currentSolutionNames = [solutionVariableNames[i] for i in solutionIndex]
                         solutionInformation = {}
@@ -556,13 +561,13 @@ class MinimalCutSetProblem:
                             variables.append(pos)
                             solution.append(solutionVariableNames[solutionVariableIndices.index(pos)])
 
-                    # Cut on the single-gene rows when they explain the whole gene set, as the
-                    # gurobi/cplex branches do, so that gene supersets are excluded too.
+                    # Cut on each gene's smallest selected row, as the gurobi/cplex branches
+                    # do, so that gene supersets are excluded too.
                     cutVariables = variables
                     if mergeSolutions:
-                        singleGeneVariables = [v for v, row in zip(variables, solution) if len(row) == 1]
-                        if len(singleGeneVariables) == len(frozenset().union(*solution)):
-                            cutVariables = singleGeneVariables
+                        smallest = _smallestRows(solution)
+                        if smallest is not None:
+                            cutVariables = [variables[i] for i in smallest]
                     coefficients = [1 for _ in cutVariables]
                     problem.addConstraint(f"{str(uuid.uuid4())}_MultipleSol", cutVariables, coefficients, "L", len(cutVariables) - 1)
                     [problemInterpreted, interface] = problem.interpretProblem(verbose=0)
