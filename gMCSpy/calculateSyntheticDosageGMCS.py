@@ -322,6 +322,11 @@ def calculateGMIS(cobraModel, regulatory_dataframe, num_layers=2, **kwargs):
     handler = logging.handlers[0]
     logging.removeHandler(handler)
     handler.close()
+    # Return the regulators by name, as solutions.log does, not by their encoded IDs
+    for ko in solutionDict.values():
+        ko['solution'] = type(ko['solution'])(
+            decode_string(gene, referenceDict) if gene.startswith('M_I_') else gene
+            for gene in ko['solution'])
     return solutionDict
 
 def interpretExpandedRules(key, expandedRules, genesGPR):
@@ -874,6 +879,7 @@ def checkRegulatoryNetwork(regulatoryDict):
             else:
                 identifier = f'M_I_{str(uuid.uuid4())}'.replace('-', '')
                
+            referenceDict[identifier] = target
             regulatoryDict['target_ENSEMBL'][i] = identifier
         
     return regulatoryDict, referenceDict
